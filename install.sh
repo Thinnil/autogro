@@ -795,13 +795,14 @@ if not replicas:
         subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_cluster.xtc", "-o", "temp_centered.xtc", "-center", "-pbc", "mol"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
         subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"] + ndx_args, cwd=work_dir, input=f"4\n{out_group_idx}\n", universal_newlines=True, check=True)
     else:
-        print("[!] Note: Using .gro reference (no .tpr topology); running -center and -fit rot+trans directly.")
-        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_centered.xtc", "-center"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
+        print("[!] Note: Using .gro reference (no .tpr topology); running -pbc nojump, -center, and -fit rot+trans.")
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_nojump.xtc", "-pbc", "nojump"] + ndx_args, cwd=work_dir, input="0\n", universal_newlines=True, check=True)
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_nojump.xtc", "-o", "temp_centered.xtc", "-center"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
         subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"] + ndx_args, cwd=work_dir, input=f"4\n{out_group_idx}\n", universal_newlines=True, check=True)
-    if os.path.exists(os.path.join(work_dir, "temp_cluster.xtc")):
-        os.remove(os.path.join(work_dir, "temp_cluster.xtc"))
-    if os.path.exists(os.path.join(work_dir, "temp_centered.xtc")):
-        os.remove(os.path.join(work_dir, "temp_centered.xtc"))
+    for tmp_xtc in ("temp_cluster.xtc", "temp_nojump.xtc", "temp_centered.xtc"):
+        tmp_p = os.path.join(work_dir, tmp_xtc)
+        if os.path.exists(tmp_p):
+            os.remove(tmp_p)
     
     print("[-] 1.5 Extracting stripped structure for further processing...")
     subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-dump", "0", "-o", "stripped.gro"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n", universal_newlines=True, check=True)
