@@ -804,7 +804,7 @@ if not replicas:
         except Exception:
             pass
         try:
-            subprocess.run(["gmx", "trjconv", "-s", ref_for_gro, "-f", traj_file, "-o", "temp_nojump.xtc", "-pbc", "nojump"] + ndx_args, cwd=work_dir, input="0\n", universal_newlines=True, check=True, timeout=120)
+            subprocess.run(["gmx", "trjconv", "-s", ref_for_gro, "-f", traj_file, "-o", "temp_nojump.xtc", "-pbc", "nojump"] + ndx_args, cwd=work_dir, input="0\n", universal_newlines=True, check=True, timeout=20)
             traj_after_pbc = "temp_nojump.xtc"
         except Exception as e:
             print(f"[!] Warning: -pbc nojump did not complete ({e}); proceeding with -center and -fit rot+trans.")
