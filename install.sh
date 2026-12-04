@@ -3285,7 +3285,7 @@ def load_config(filepath="simulation_settings.txt"):
 
 def print_header():
     print("\n" + "="*42)
-    print("           A U T O G R O  v2.8            ")
+    print("           A U T O G R O  v2.10           ")
     print("="*42)
 
 def get_cpu_threads_from_user():
