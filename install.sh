@@ -1,6 +1,6 @@
 #!/bin/bash
 echo "=========================================="
-echo "      AutoGRO v2.9 INSTALLER & UPDATER    "
+echo "      AutoGRO v2.10 INSTALLER & UPDATER    "
 echo "=========================================="
 echo "[*] Where would you like to install AutoGRO?"
 echo "    (Type ./ to install in your CURRENT directory)"
@@ -562,6 +562,117 @@ def log_pipeline_msg(step_name, msg, is_error=False):
         prefix = "[ERROR]" if is_error else "[INFO]"
         log_f.write(f"{prefix} {step_name}: {msg}\n")
 
+def _unwrap_gro_pbc(gro_path):
+    """Unwraps PBC-broken residues and chains in a .gro file using its triclinic/dodecahedral box."""
+    try:
+        with open(gro_path, "r") as f:
+            lines = f.readlines()
+        if len(lines) < 4:
+            return
+        natoms = int(lines[1].strip())
+        atom_lines = lines[2:2 + natoms]
+        box_parts = lines[2 + natoms].split()
+        if len(box_parts) < 3:
+            return
+        vals = [float(x) for x in box_parts]
+        if len(vals) >= 9:
+            v1x, v2y, v3z, v1y, v1z, v2x, v2z, v3x, v3y = vals[:9]
+        else:
+            v1x, v2y, v3z = vals[0], vals[1], vals[2]
+            v1y = v1z = v2x = v2z = v3x = v3y = 0.0
+        box_mat = [[v1x, v2x, v3x], [v1y, v2y, v3y], [v1z, v2z, v3z]]
+        a, b, c = box_mat[0]
+        d, e, f_v = box_mat[1]
+        g, h, i_v = box_mat[2]
+        det = a * (e * i_v - f_v * h) - b * (d * i_v - f_v * g) + c * (d * h - e * g)
+        if abs(det) < 1e-9:
+            return
+        box_inv = [
+            [(e * i_v - f_v * h) / det, (c * h - b * i_v) / det, (b * f_v - c * e) / det],
+            [(f_v * g - d * i_v) / det, (a * i_v - c * g) / det, (c * d - a * f_v) / det],
+            [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
+        ]
+
+        def min_img(pos, ref):
+            dx = [pos[0] - ref[0], pos[1] - ref[1], pos[2] - ref[2]]
+            frac = [sum(box_inv[r][col] * dx[col] for col in range(3)) for r in range(3)]
+            shift = [round(fv) for fv in frac]
+            if shift == [0, 0, 0]:
+                return pos
+            corr = [sum(box_mat[r][col] * shift[col] for col in range(3)) for r in range(3)]
+            return [pos[0] - corr[0], pos[1] - corr[1], pos[2] - corr[2]]
+
+        parsed = []
+        for ln in atom_lines:
+            res_key = ln[:10]
+            res_name = ln[5:10].strip()
+            atom_name = ln[10:15].strip()
+            x = float(ln[20:28])
+            y = float(ln[28:36])
+            z = float(ln[36:44])
+            parsed.append([ln[:20], res_key, res_name, atom_name, [x, y, z], ln[44:]])
+
+        # Group by residue while preserving order
+        prot_res_names = {
+            "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "HID", "HIE", "HIP",
+            "ILE", "LEU", "LYS", "LYN", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+            "ACE", "NME", "CYX", "ASH", "GLH"
+        }
+        prev_chain_ref = None
+        prot_sum = [0.0, 0.0, 0.0]
+        prot_cnt = 0
+        idx = 0
+        while idx < len(parsed):
+            rkey = parsed[idx][1]
+            rname = parsed[idx][2]
+            j = idx
+            while j < len(parsed) and parsed[j][1] == rkey:
+                j += 1
+            # Anchor first atom of residue
+            if rname in prot_res_names:
+                if prev_chain_ref is not None:
+                    parsed[idx][4] = min_img(parsed[idx][4], prev_chain_ref)
+                res_anchor = parsed[idx][4]
+                for k in range(idx + 1, j):
+                    parsed[k][4] = min_img(parsed[k][4], res_anchor)
+                # Prefer C or CA as next residue's anchor
+                next_ref = res_anchor
+                for k in range(idx, j):
+                    if parsed[k][3] in ("C", "CA"):
+                        next_ref = parsed[k][4]
+                        if parsed[k][3] == "C":
+                            break
+                prev_chain_ref = next_ref
+                for k in range(idx, j):
+                    prot_sum[0] += parsed[k][4][0]
+                    prot_sum[1] += parsed[k][4][1]
+                    prot_sum[2] += parsed[k][4][2]
+                    prot_cnt += 1
+            else:
+                # Non-protein (e.g. ligand): unwrap internally, then shift rigidly near protein COM
+                res_anchor = parsed[idx][4]
+                for k in range(idx + 1, j):
+                    parsed[k][4] = min_img(parsed[k][4], res_anchor)
+                if prot_cnt > 0:
+                    prot_com = [prot_sum[0] / prot_cnt, prot_sum[1] / prot_cnt, prot_sum[2] / prot_cnt]
+                    shifted_anchor = min_img(res_anchor, prot_com)
+                    delta = [shifted_anchor[d_i] - res_anchor[d_i] for d_i in range(3)]
+                    for k in range(idx, j):
+                        parsed[k][4] = [parsed[k][4][d_i] + delta[d_i] for d_i in range(3)]
+            idx = j
+
+        out_lines = [lines[0], lines[1]]
+        for prefix, _, _, _, pos, suffix in parsed:
+            suf = suffix if suffix.endswith("\n") else (suffix + "\n")
+            out_lines.append(f"{prefix}{pos[0]:8.3f}{pos[1]:8.3f}{pos[2]:8.3f}{suf}")
+        out_lines.append(lines[2 + natoms])
+        with open(gro_path, "w") as f:
+            f.writelines(out_lines)
+        print(f"[-] Unwrapped PBC-broken residues in {os.path.basename(gro_path)} for clean fitting.")
+    except Exception as e:
+        print(f"[!] Warning: Could not unwrap {gro_path}: {e}")
+
+
 # --- CONFIGURATION ---
 work_dir = "complex"
 tmp_dir = os.path.join(work_dir, ".tmp_postproc")
@@ -797,6 +908,7 @@ if not replicas:
     else:
         print("[!] Note: Using .gro reference (no .tpr topology); stripping solute first, then running -pbc nojump, -center, and -fit rot+trans.")
         subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-dump", "0", "-o", "temp_frame0.gro"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n", universal_newlines=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        _unwrap_gro_pbc(os.path.join(work_dir, "temp_frame0.gro"))
         subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_solute.xtc"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n", universal_newlines=True, check=True)
         try:
             subprocess.run(["gmx", "trjconv", "-s", "temp_frame0.gro", "-f", "temp_solute.xtc", "-o", "temp_nojump.xtc", "-pbc", "nojump"], cwd=work_dir, input="0\n", universal_newlines=True, check=True, timeout=30)
