@@ -712,7 +712,19 @@ if ligand_file and ligand_file.lower() != "none":
                                     break
             
             print(f"[-] Generating custom index for Protein + {true_resname}...")
-            ndx_input = f"1 | r {true_resname}\nq\n"
+            probe = subprocess.run(["gmx", "make_ndx", "-f", ref_tpr, "-o", "clean.ndx"], cwd=work_dir, input="q\n", universal_newlines=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            avail_groups = {}
+            for g_idx, g_name in re.findall(r'^\s*(\d+)\s+([^\s:]+)\s*:', probe.stdout, re.MULTILINE):
+                avail_groups[g_name.strip()] = g_idx.strip()
+            if true_resname in avail_groups:
+                ndx_input = f"1 | {avail_groups[true_resname]}\nq\n"
+            elif "Other" in avail_groups:
+                print(f"[-] Residue '{true_resname}' not found in {ref_tpr}; using group 'Other' ({avail_groups['Other']}) instead.")
+                ndx_input = f"1 | {avail_groups['Other']}\nq\n"
+            elif "LIG" in avail_groups:
+                ndx_input = f"1 | {avail_groups['LIG']}\nq\n"
+            else:
+                ndx_input = f"1 | r {true_resname}\nq\n"
             subprocess.run(["gmx", "make_ndx", "-f", ref_tpr, "-o", "clean.ndx"], cwd=work_dir, input=ndx_input, universal_newlines=True, check=True)
             if os.path.exists(os.path.join(work_dir, "clean.ndx")):
                 with open(os.path.join(work_dir, "clean.ndx")) as f:
@@ -778,9 +790,14 @@ if not replicas:
         subprocess.run(["gmx", "editconf", "-f", raw_gro, "-o", "md_0_1.pdb"], cwd=work_dir, check=True)
 
     print("[-] 1. Creating Optimized Trajectory (Cluster, Center, and Fit)...")
-    subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_cluster.xtc", "-pbc", "cluster"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
-    subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_cluster.xtc", "-o", "temp_centered.xtc", "-center", "-pbc", "mol"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
-    subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"] + ndx_args, cwd=work_dir, input=f"4\n{out_group_idx}\n", universal_newlines=True, check=True)
+    if tpr_file.endswith(".tpr"):
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_cluster.xtc", "-pbc", "cluster"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_cluster.xtc", "-o", "temp_centered.xtc", "-center", "-pbc", "mol"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"] + ndx_args, cwd=work_dir, input=f"4\n{out_group_idx}\n", universal_newlines=True, check=True)
+    else:
+        print("[!] Note: Using .gro reference (no .tpr topology); running -center and -fit rot+trans directly.")
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_centered.xtc", "-center"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"] + ndx_args, cwd=work_dir, input=f"4\n{out_group_idx}\n", universal_newlines=True, check=True)
     if os.path.exists(os.path.join(work_dir, "temp_cluster.xtc")):
         os.remove(os.path.join(work_dir, "temp_cluster.xtc"))
     if os.path.exists(os.path.join(work_dir, "temp_centered.xtc")):
