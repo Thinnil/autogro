@@ -553,6 +553,8 @@ import sys
 import glob
 import re
 import shutil
+import tarfile
+import atexit
 def log_pipeline_msg(step_name, msg, is_error=False):
     import os
     # Writes to the current working directory, which will be the project root
@@ -562,6 +564,60 @@ def log_pipeline_msg(step_name, msg, is_error=False):
 
 # --- CONFIGURATION ---
 work_dir = "complex"
+tmp_dir = os.path.join(work_dir, ".tmp_postproc")
+atexit.register(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+
+def _extract_from_archives(archive_basenames, target_filename):
+    """Temporarily extract a file from compressed .tar/.tar.gz archives into .tmp_postproc."""
+    for base in archive_basenames:
+        for ext in (".tar", ".tar.gz"):
+            arc_path = os.path.join(work_dir, base + ext)
+            if not os.path.exists(arc_path) or os.path.getsize(arc_path) == 0:
+                continue
+            try:
+                with tarfile.open(arc_path, "r:*") as tar:
+                    for member in tar.getmembers():
+                        if member.name.startswith("/") or ".." in member.name:
+                            continue
+                        if member.isfile() and os.path.basename(member.name) == target_filename:
+                            os.makedirs(tmp_dir, exist_ok=True)
+                            src_f = tar.extractfile(member)
+                            if src_f is None:
+                                continue
+                            out_path = os.path.join(tmp_dir, target_filename)
+                            with open(out_path, "wb") as dst_f:
+                                shutil.copyfileobj(src_f, dst_f)
+                            return os.path.relpath(out_path, work_dir).replace('\\', '/')
+            except Exception:
+                pass
+    return None
+
+def _extract_matching_from_archives(archive_basenames, pattern_regex):
+    """Temporarily extract files matching regex from .tar/.tar.gz archives into .tmp_postproc."""
+    extracted = []
+    for base in archive_basenames:
+        for ext in (".tar", ".tar.gz"):
+            arc_path = os.path.join(work_dir, base + ext)
+            if not os.path.exists(arc_path) or os.path.getsize(arc_path) == 0:
+                continue
+            try:
+                with tarfile.open(arc_path, "r:*") as tar:
+                    for member in tar.getmembers():
+                        if member.name.startswith("/") or ".." in member.name:
+                            continue
+                        bname = os.path.basename(member.name)
+                        if member.isfile() and re.match(pattern_regex, bname):
+                            os.makedirs(tmp_dir, exist_ok=True)
+                            src_f = tar.extractfile(member)
+                            if src_f is None:
+                                continue
+                            out_path = os.path.join(tmp_dir, bname)
+                            with open(out_path, "wb") as dst_f:
+                                shutil.copyfileobj(src_f, dst_f)
+                            extracted.append(out_path)
+            except Exception:
+                pass
+    return extracted
 
 # 1. Discover replicas
 replicas = []
@@ -570,6 +626,8 @@ tpr_files = glob.glob(os.path.join(work_dir, "replica_*.tpr"))
 tpr_files += glob.glob(os.path.join(work_dir, "04_Production", "replica_*.tpr"))
 tpr_files += glob.glob(os.path.join(work_dir, "05_Results", "replica_*.tpr"))
 tpr_files += glob.glob(os.path.join(work_dir, "05_Results", "Ensemble", "replica_*.tpr"))
+if not tpr_files:
+    tpr_files += _extract_matching_from_archives(["04_Production", "05_Results"], r"^replica_\d+\.tpr$")
 
 for t_path in tpr_files:
     basename = os.path.basename(t_path)
@@ -611,6 +669,19 @@ if ligand_file and ligand_file.lower() != "none":
             if os.path.exists(cand):
                 ref_tpr = os.path.relpath(cand, work_dir).replace('\\', '/')
                 break
+        if not ref_tpr:
+            ref_tpr = _extract_from_archives(["04_Production"], "md_0_1.tpr") or ""
+        if not ref_tpr:
+            for d in [work_dir, os.path.join(work_dir, "05_Results"), os.path.join(work_dir, "04_Production")]:
+                for fallback_name in ("md_0_1.gro", "npt.tpr", "complex.gro"):
+                    cand = os.path.join(d, fallback_name)
+                    if os.path.exists(cand):
+                        ref_tpr = os.path.relpath(cand, work_dir).replace('\\', '/')
+                        break
+                if ref_tpr:
+                    break
+            if not ref_tpr:
+                ref_tpr = _extract_from_archives(["03_Equilibration", "04_Production"], "npt.tpr") or ""
     
     if ref_tpr:
         try:
@@ -619,8 +690,10 @@ if ligand_file and ligand_file.lower() != "none":
             if not os.path.exists(itp_path):
                 itp_path = os.path.join(work_dir, "01_Setup", "ligand.itp")
             
-            if not os.path.exists(itp_path) and os.path.exists(os.path.join(work_dir, "01_Setup.tar")):
-                subprocess.run(["tar", "-xf", "01_Setup.tar", "01_Setup/ligand.itp"], cwd=work_dir, stderr=subprocess.DEVNULL)
+            if not os.path.exists(itp_path):
+                extracted_itp = _extract_from_archives(["01_Setup"], "ligand.itp")
+                if extracted_itp:
+                    itp_path = os.path.join(work_dir, extracted_itp)
             
             if os.path.exists(itp_path):
                 with open(itp_path, "r") as f:
@@ -657,17 +730,32 @@ if not replicas:
     # Standard Non-Replica Logic
     search_dirs = [work_dir, os.path.join(work_dir, "04_Production"), os.path.join(work_dir, "05_Results")]
     
-    tpr_file = "md_0_1.tpr"
+    tpr_file = None
     for d in search_dirs:
         if os.path.exists(os.path.join(d, "md_0_1.tpr")):
             tpr_file = os.path.relpath(os.path.join(d, "md_0_1.tpr"), work_dir).replace('\\', '/')
             break
+    if not tpr_file:
+        tpr_file = _extract_from_archives(["04_Production"], "md_0_1.tpr")
+    if not tpr_file:
+        for d in [work_dir, os.path.join(work_dir, "05_Results"), os.path.join(work_dir, "04_Production")]:
+            for fallback_name in ("md_0_1.gro", "npt.tpr", "complex.gro"):
+                if os.path.exists(os.path.join(d, fallback_name)):
+                    tpr_file = os.path.relpath(os.path.join(d, fallback_name), work_dir).replace('\\', '/')
+                    print(f"[!] Notice: md_0_1.tpr not found; using {tpr_file} as reference structure.")
+                    break
+            if tpr_file:
+                break
+    if not tpr_file:
+        tpr_file = _extract_from_archives(["03_Equilibration", "04_Production"], "npt.tpr") or "md_0_1.tpr"
 
-    traj_file = "md_0_1.xtc"
+    traj_file = None
     for d in search_dirs:
         if os.path.exists(os.path.join(d, "md_0_1.xtc")):
             traj_file = os.path.relpath(os.path.join(d, "md_0_1.xtc"), work_dir).replace('\\', '/')
             break
+    if not traj_file:
+        traj_file = _extract_from_archives(["05_Results", "04_Production"], "md_0_1.xtc") or "md_0_1.xtc"
 
     out_xtc = "md_centered.xtc"
     out_gro = "md_centered.gro"
@@ -681,8 +769,13 @@ if not replicas:
         sys.exit(1)
         
     print("[-] 0. Generating raw PDB from md_0_1.gro (if needed)...")
-    if os.path.exists(os.path.join(work_dir, "md_0_1.gro")) and not os.path.exists(os.path.join(work_dir, "md_0_1.pdb")):
-        subprocess.run(["gmx", "editconf", "-f", "md_0_1.gro", "-o", "md_0_1.pdb"], cwd=work_dir, check=True)
+    raw_gro = None
+    for d in search_dirs:
+        if os.path.exists(os.path.join(d, "md_0_1.gro")):
+            raw_gro = os.path.relpath(os.path.join(d, "md_0_1.gro"), work_dir).replace('\\', '/')
+            break
+    if raw_gro and not os.path.exists(os.path.join(work_dir, "md_0_1.pdb")) and not os.path.exists(os.path.join(work_dir, "05_Results", "md_0_1.pdb")):
+        subprocess.run(["gmx", "editconf", "-f", raw_gro, "-o", "md_0_1.pdb"], cwd=work_dir, check=True)
 
     print("[-] 1. Creating Optimized Trajectory (Cluster, Center, and Fit)...")
     subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_cluster.xtc", "-pbc", "cluster"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
@@ -696,10 +789,12 @@ if not replicas:
     print("[-] 1.5 Extracting stripped structure for further processing...")
     subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-dump", "0", "-o", "stripped.gro"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n", universal_newlines=True, check=True)
     
-    print("[-] 2. Extracting Final Centered Structure (.gro)...")
-    subprocess.run(["gmx", "trjconv", "-s", "stripped.gro", "-f", out_xtc, "-dump", "9999999", "-o", out_gro], cwd=work_dir, input=f"0\n", universal_newlines=True, check=True)
+    print("[-] 2. Extracting Centered Structure (.gro)...")
+    subprocess.run(["gmx", "trjconv", "-s", "stripped.gro", "-f", out_xtc, "-dump", "0", "-o", out_gro], cwd=work_dir, input=f"0\n", universal_newlines=True, check=True)
     print("[-] 3. Converting Structure to PDB (.pdb)...")
     subprocess.run(["gmx", "editconf", "-f", out_gro, "-o", out_pdb], cwd=work_dir, check=True)
+    if os.path.exists(os.path.join(work_dir, "stripped.gro")):
+        os.remove(os.path.join(work_dir, "stripped.gro"))
     print("\n[-] SUCCESS! Files ready for visualization:")
     print(f"    Structure:  {os.path.join(work_dir, out_pdb)}")
     print(f"    Trajectory: {os.path.join(work_dir, out_xtc)}")
@@ -1238,7 +1333,7 @@ for f in files:
         dst_path = os.path.join(work_dir, destination_folder, safe_f)
         print(f"    Moving {safe_f} -> {destination_folder}/")
         try:
-            os.rename(src_path, dst_path)
+            os.replace(src_path, dst_path)
             moved_count += 1
         except Exception as e:
             print(f"    [ERROR-ORG-2] Failed to move {safe_f} to {destination_folder}: {e}")
@@ -1383,14 +1478,24 @@ def compress_folder():
 
         archive_name = os.path.join(work_dir, f"{folder}.tar")
 
+        # Skip empty directories so we never overwrite an existing .tar archive!
+        if not os.listdir(folder_path):
+            print(f"    [SKIP] '{folder}' is empty; preserving existing archive.")
+            try:
+                os.rmdir(folder_path)
+            except OSError:
+                pass
+            continue
+
         # 1. Measure Original Size
         original_size = get_size_mb(folder_path)
 
         print(f"    -> Compressing '{folder}' ({original_size:.1f} MB)...")
 
         try:
-            # 2. Compress
-            with tarfile.open(archive_name, "w") as tar:
+            # 2. Compress (append if archive already exists so previous files are never lost)
+            mode = "a" if (os.path.exists(archive_name) and os.path.getsize(archive_name) > 0) else "w"
+            with tarfile.open(archive_name, mode) as tar:
                 tar.add(folder_path, arcname=folder)
 
             # 3. Measure Compressed Size
