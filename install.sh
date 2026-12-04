@@ -795,23 +795,18 @@ if not replicas:
         subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_cluster.xtc", "-o", "temp_centered.xtc", "-center", "-pbc", "mol"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
         subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"] + ndx_args, cwd=work_dir, input=f"4\n{out_group_idx}\n", universal_newlines=True, check=True)
     else:
-        print("[!] Note: Using .gro reference (no .tpr topology); extracting frame 0 box and running -pbc nojump, -center, and -fit rot+trans.")
-        ref_for_gro = tpr_file
+        print("[!] Note: Using .gro reference (no .tpr topology); stripping solute first, then running -pbc nojump, -center, and -fit rot+trans.")
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-dump", "0", "-o", "temp_frame0.gro"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n", universal_newlines=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-o", "temp_solute.xtc"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n", universal_newlines=True, check=True)
         try:
-            subprocess.run(["gmx", "trjconv", "-s", tpr_file, "-f", traj_file, "-dump", "0", "-o", "temp_frame0.gro"] + ndx_args, cwd=work_dir, input="0\n", universal_newlines=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if os.path.exists(os.path.join(work_dir, "temp_frame0.gro")):
-                ref_for_gro = "temp_frame0.gro"
-        except Exception:
-            pass
-        try:
-            subprocess.run(["gmx", "trjconv", "-s", ref_for_gro, "-f", traj_file, "-o", "temp_nojump.xtc", "-pbc", "nojump"] + ndx_args, cwd=work_dir, input="0\n", universal_newlines=True, check=True, timeout=20)
+            subprocess.run(["gmx", "trjconv", "-s", "temp_frame0.gro", "-f", "temp_solute.xtc", "-o", "temp_nojump.xtc", "-pbc", "nojump"], cwd=work_dir, input="0\n", universal_newlines=True, check=True, timeout=30)
             traj_after_pbc = "temp_nojump.xtc"
         except Exception as e:
             print(f"[!] Warning: -pbc nojump did not complete ({e}); proceeding with -center and -fit rot+trans.")
-            traj_after_pbc = traj_file
-        subprocess.run(["gmx", "trjconv", "-s", ref_for_gro, "-f", traj_after_pbc, "-o", "temp_centered.xtc", "-center"] + ndx_args, cwd=work_dir, input=f"{out_group_idx}\n0\n", universal_newlines=True, check=True)
-        subprocess.run(["gmx", "trjconv", "-s", ref_for_gro, "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"] + ndx_args, cwd=work_dir, input=f"4\n{out_group_idx}\n", universal_newlines=True, check=True)
-    for tmp_xtc in ("temp_cluster.xtc", "temp_nojump.xtc", "temp_centered.xtc", "temp_frame0.gro"):
+            traj_after_pbc = "temp_solute.xtc"
+        subprocess.run(["gmx", "trjconv", "-s", "temp_frame0.gro", "-f", traj_after_pbc, "-o", "temp_centered.xtc", "-center"], cwd=work_dir, input="0\n0\n", universal_newlines=True, check=True)
+        subprocess.run(["gmx", "trjconv", "-s", "temp_frame0.gro", "-f", "temp_centered.xtc", "-o", out_xtc, "-fit", "rot+trans"], cwd=work_dir, input="4\n0\n", universal_newlines=True, check=True)
+    for tmp_xtc in ("temp_cluster.xtc", "temp_solute.xtc", "temp_nojump.xtc", "temp_centered.xtc", "temp_frame0.gro"):
         tmp_p = os.path.join(work_dir, tmp_xtc)
         if os.path.exists(tmp_p):
             os.remove(tmp_p)
